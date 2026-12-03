@@ -12,6 +12,9 @@ verify = true
 [dependencies]
 vstd = "=0.0.0-2026-06-14-0213"
 
+[lints.rust]
+unsafe_code = "forbid"
+
 # Verus-verified code uses idioms that conflict with some clippy lints:
 # - explicit `i = i + 1` mirrors proof invariants
 # - manual range checks are transparent to the SMT solver

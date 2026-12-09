@@ -49,6 +49,7 @@ pub(crate) mod decimal;
 pub(crate) mod dedup;
 pub(crate) mod escape;
 pub(crate) mod fuel_mono;
+pub mod grammar_spec;
 pub mod json_spec;
 mod parser;
 pub(crate) mod tokenizer;

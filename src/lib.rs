@@ -51,6 +51,7 @@ pub(crate) mod escape;
 pub(crate) mod fuel_mono;
 pub mod grammar_spec;
 pub mod json_spec;
+pub(crate) mod lexical_lemmas;
 mod parser;
 pub(crate) mod tokenizer;
 pub(crate) mod utf8_validation;

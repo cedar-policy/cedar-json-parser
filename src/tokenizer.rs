@@ -22,7 +22,7 @@ pub open spec fn spec_skip_whitespace(input: Seq<u8>, pos: nat) -> nat
 }
 
 /// Proof: skip_whitespace always returns a position >= the input position
-proof fn lemma_skip_whitespace_geq(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_skip_whitespace_geq(input: Seq<u8>, pos: nat)
     ensures
         spec_skip_whitespace(input, pos) >= pos,
     decreases input.len() - pos,
@@ -33,7 +33,7 @@ proof fn lemma_skip_whitespace_geq(input: Seq<u8>, pos: nat)
 }
 
 /// Proof: skip_whitespace returns a position <= input.len()
-proof fn lemma_skip_whitespace_bounded(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_skip_whitespace_bounded(input: Seq<u8>, pos: nat)
     requires
         pos <= input.len(),
     ensures
@@ -47,7 +47,7 @@ proof fn lemma_skip_whitespace_bounded(input: Seq<u8>, pos: nat)
 
 /// Proof: the byte at the position returned by skip_whitespace is not whitespace
 /// (if it's within bounds)
-proof fn lemma_skip_whitespace_result_not_ws(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_skip_whitespace_result_not_ws(input: Seq<u8>, pos: nat)
     requires
         pos <= input.len(),
     ensures ({
@@ -62,7 +62,7 @@ proof fn lemma_skip_whitespace_result_not_ws(input: Seq<u8>, pos: nat)
 }
 
 /// Proof: all bytes in [pos, skip_whitespace(pos)) are whitespace
-proof fn lemma_skip_whitespace_all_ws(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_skip_whitespace_all_ws(input: Seq<u8>, pos: nat)
     requires
         pos <= input.len(),
     ensures
@@ -120,7 +120,7 @@ pub open spec fn spec_consume_digits(input: Seq<u8>, pos: nat) -> nat
 }
 
 /// Proof: consume_digits returns a position >= the input position
-proof fn lemma_consume_digits_geq(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_consume_digits_geq(input: Seq<u8>, pos: nat)
     ensures
         spec_consume_digits(input, pos) >= pos,
     decreases input.len() - pos,
@@ -131,7 +131,7 @@ proof fn lemma_consume_digits_geq(input: Seq<u8>, pos: nat)
 }
 
 /// Proof: consume_digits returns a position <= input.len()
-proof fn lemma_consume_digits_bounded(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_consume_digits_bounded(input: Seq<u8>, pos: nat)
     requires
         pos <= input.len(),
     ensures
@@ -144,7 +144,7 @@ proof fn lemma_consume_digits_bounded(input: Seq<u8>, pos: nat)
 }
 
 /// Proof: all bytes in [pos, consume_digits(pos)) are ASCII digits
-proof fn lemma_consume_digits_all_digits(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_consume_digits_all_digits(input: Seq<u8>, pos: nat)
     requires
         pos <= input.len(),
     ensures
@@ -159,7 +159,7 @@ proof fn lemma_consume_digits_all_digits(input: Seq<u8>, pos: nat)
 
 /// Proof: the byte at consume_digits(pos) is not a digit (if within bounds).
 /// This is the "stopping condition" — the scan stopped because it hit a non-digit.
-proof fn lemma_consume_digits_stops_at_non_digit(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_consume_digits_stops_at_non_digit(input: Seq<u8>, pos: nat)
     requires
         pos <= input.len(),
     ensures ({

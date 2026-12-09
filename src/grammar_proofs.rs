@@ -586,4 +586,399 @@ proof fn lemma_members_complete(
     }
 }
 
+// =============================================================================
+// Soundness: a token-level parse over a tokenization is a grammar derivation
+// =============================================================================
+
+/// Every token of `l` is valid and preceded by whitespace (see `spec_token_follows`).
+pub open spec fn spec_tokens_follow(input: Seq<u8>, l: Seq<Token>) -> bool {
+    forall|k: int| 0 <= k < l.len() ==> #[trigger] spec_token_follows(input, l, k)
+}
+
+/// Facts about token `k` of a tokenization.
+proof fn lemma_token_at(input: Seq<u8>, l: Seq<Token>, k: int)
+    requires
+        spec_tokens_follow(input, l),
+        0 <= k < l.len(),
+    ensures
+        token_content_valid(l[k], input),
+        l[k].start < l[k].end <= input.len(),
+        spec_ws(input, spec_prev_end(l, k), l[k].start as nat),
+        !spec_is_whitespace(input[l[k].start as int]),
+        l[k].kind == spec_kind_of_byte(input[l[k].start as int]),
+{
+    assert(spec_token_follows(input, l, k));
+    reveal(spec_token_follows);
+    lemma_valid_token_is_next(input, l[k], spec_prev_end(l, k));
+}
+
+/// Token `k` is a one-byte separator `c` between tokens `k - 1` and `k + 1`.
+proof fn lemma_separator_tokens(input: Seq<u8>, l: Seq<Token>, k: int, c: u8)
+    requires
+        spec_tokens_follow(input, l),
+        1 <= k && k + 1 < l.len(),
+        l[k].end == l[k].start + 1,
+        input[l[k].start as int] == c,
+    ensures
+        spec_structural(input, l[k - 1].end as nat, l[k + 1].start as nat, c),
+{
+    lemma_token_at(input, l, k);
+    lemma_token_at(input, l, k + 1);
+    let p = l[k].start as nat;
+    assert(spec_ws(input, l[k - 1].end as nat, p) && p < l[k + 1].start && input[p as int] == c
+        && spec_ws(input, p + 1, l[k + 1].start as nat));
+}
+
+/// Token `k` (k >= 1) follows token `k - 1` after whitespace.
+proof fn lemma_gap(input: Seq<u8>, l: Seq<Token>, k: int)
+    requires
+        spec_tokens_follow(input, l),
+        1 <= k < l.len(),
+    ensures
+        l[k - 1].end <= l[k].start,
+        spec_ws(input, l[k - 1].end as nat, l[k].start as nat),
+        token_content_valid(l[k], input),
+        token_content_valid(l[k - 1], input),
+{
+    lemma_token_at(input, l, k);
+    lemma_token_at(input, l, k - 1);
+    reveal(spec_token_follows);
+    assert(spec_token_follows(input, l, k));
+}
+
+/// Soundness for one value.
+pub(crate) proof fn lemma_value_sound(input: Seq<u8>, l: Seq<Token>, i: nat, f: nat)
+    requires
+        spec_tokens_follow(input, l),
+        spec_parse_value(input, l, i, f) is Some,
+    ensures ({
+        let (v, j) = spec_parse_value(input, l, i, f).unwrap();
+        &&& i < j <= l.len()
+        &&& l[i as int].start < l[j - 1].end
+        &&& spec_value(input, l[i as int].start as nat, l[j - 1].end as nat, v)
+    }),
+    decreases f, l.len() - i, 2nat,
+{
+    hide(spec_ws);
+    let t = l[i as int];
+    lemma_token_at(input, l, i as int);
+    match t.kind {
+        TokenKind::ArrayStart => {
+            lemma_array_sound(input, l, i + 1, f);
+        },
+        TokenKind::ObjectStart => {
+            lemma_object_sound(input, l, i + 1, f);
+        },
+        TokenKind::Number => {
+            lemma_number_sound(input, t.start as nat, t.end as nat);
+        },
+        TokenKind::String => {
+            lemma_string_end_bounds(input, (t.start + 1) as nat);
+            let decoded = spec_decode_string_token(input, t.start as nat, t.end as nat).unwrap();
+            lemma_string_sound(input, t.start as nat, t.end as nat, decoded);
+        },
+        TokenKind::Null => {
+            assert(input.subrange(t.start as int, t.end as int) =~= seq![0x6Eu8, 0x75, 0x6C, 0x6C]);
+        },
+        TokenKind::True => {
+            assert(input.subrange(t.start as int, t.end as int) =~= seq![0x74u8, 0x72, 0x75, 0x65]);
+        },
+        TokenKind::False => {
+            assert(input.subrange(t.start as int, t.end as int) =~= seq![0x66u8, 0x61, 0x6C, 0x73, 0x65]);
+        },
+        _ => {},
+    }
+}
+
+/// Soundness for an array whose `[` is token `idx - 1`.
+proof fn lemma_array_sound(input: Seq<u8>, l: Seq<Token>, idx: nat, f: nat)
+    requires
+        spec_tokens_follow(input, l),
+        1 <= idx <= l.len(),
+        l[idx - 1].kind == TokenKind::ArrayStart,
+        spec_parse_array(input, l, idx, f) is Some,
+    ensures ({
+        let (v, j) = spec_parse_array(input, l, idx, f).unwrap();
+        &&& idx < j <= l.len()
+        &&& l[idx - 1].start < l[j - 1].end
+        &&& spec_value(input, l[idx - 1].start as nat, l[j - 1].end as nat, v)
+    }),
+    decreases f, l.len() - idx, 1nat,
+{
+    hide(spec_ws);
+    lemma_token_at(input, l, idx - 1);
+    lemma_token_at(input, l, idx as int);
+    let a = l[idx - 1].start as nat;
+    let (v, j) = spec_parse_array(input, l, idx, f).unwrap();
+    if l[idx as int].kind == TokenKind::ArrayEnd {
+        let spans: Seq<(nat, nat)> = seq![];
+        assert(j == idx + 1);
+        lemma_gap(input, l, idx as int);
+        let b = l[j - 1].end as nat;
+        assert(a + 2 <= b && b <= input.len());
+        assert(input[a as int] == BEGIN_ARRAY() && input[(b - 1) as int] == END_ARRAY());
+        assert(spec_ws(input, a + 1, (b - 1) as nat));
+        assert(spec_array_layout(input, a, l[j - 1].end as nat, spans));
+        assert(v == JsonValueSpec::Array { elements: Seq::empty() });
+        assert(spec_value(input, a, l[j - 1].end as nat, v));
+    } else {
+        let spans = lemma_elements_sound(input, l, idx, Seq::empty(), f);
+        lemma_gap(input, l, idx as int);
+        lemma_token_at(input, l, j - 1);
+        let elements = v->Array_elements;
+        assert(elements.take(0) =~= Seq::<JsonValueSpec>::empty());
+        assert(spec_array_layout(input, a, l[j - 1].end as nat, spans));
+        assert forall|k: int| 0 <= k < elements.len() implies
+            spec_value(input, spans[k].0, spans[k].1, #[trigger] elements[k]) by {
+            assert(spec_value(input, spans[k].0, spans[k].1, elements[0 + k]));
+        }
+        assert(v == JsonValueSpec::Array { elements });
+        assert(spans.len() == elements.len());
+        assert(spec_value(input, a, l[j - 1].end as nat, v));
+    }
+}
+
+/// Soundness for array elements from token `idx` on, with `acc` parsed so far.
+/// Returns the spans of the remaining elements.
+proof fn lemma_elements_sound(
+    input: Seq<u8>, l: Seq<Token>, idx: nat, acc: Seq<JsonValueSpec>, f: nat,
+) -> (spans: Seq<(nat, nat)>)
+    requires
+        spec_tokens_follow(input, l),
+        idx < l.len(),
+        spec_parse_array_elements(input, l, idx, acc, f) is Some,
+    ensures ({
+        let (v, j) = spec_parse_array_elements(input, l, idx, acc, f).unwrap();
+        let n = acc.len();
+        &&& idx < j <= l.len()
+        &&& v is Array
+        &&& v->Array_elements.len() == n + spans.len()
+        &&& v->Array_elements.take(n as int) == acc
+        &&& spans.len() >= 1
+        &&& spans[0].0 == l[idx as int].start
+        &&& forall|k: int| 0 <= k < spans.len() ==> (#[trigger] spans[k]).0 < spans[k].1
+            && spec_value(input, spans[k].0, spans[k].1, v->Array_elements[n + k])
+        &&& forall|k: int| 0 <= k < spans.len() - 1 ==>
+            spec_structural(input, (#[trigger] spans[k]).1, spans[k + 1].0, VALUE_SEPARATOR())
+        &&& l[j - 1].kind == TokenKind::ArrayEnd
+        &&& l[idx as int].start < spans[spans.len() - 1].1 <= l[j - 1].start
+        &&& spec_ws(input, spans[spans.len() - 1].1, l[j - 1].start as nat)
+        &&& input[l[j - 1].start as int] == END_ARRAY()
+        &&& l[j - 1].end == l[j - 1].start + 1
+    }),
+    decreases f, l.len() - idx, 0nat,
+{
+    hide(spec_ws);
+    let (val, next) = spec_parse_value(input, l, idx, (f - 1) as nat).unwrap();
+    lemma_value_sound(input, l, idx, (f - 1) as nat);
+    let new_acc = acc + seq![val];
+    let span = (l[idx as int].start as nat, l[next - 1].end as nat);
+    lemma_gap(input, l, next as int);
+    let (v, j) = spec_parse_array_elements(input, l, idx, acc, f).unwrap();
+    if l[next as int].kind == TokenKind::ArrayEnd {
+        let spans = seq![span];
+        assert(j == next + 1);
+        assert(v->Array_elements =~= new_acc);
+        assert(new_acc.take(acc.len() as int) =~= acc);
+        assert(new_acc[acc.len() as int] == val);
+        spans
+    } else {
+        assert(spec_parse_array_elements(input, l, next + 1, new_acc, f) is Some);
+        assert(spec_parse_value(input, l, next + 1, (f - 1) as nat) is Some);
+        assert(next + 1 < l.len());
+        assert(spec_parse_array_elements(input, l, idx, acc, f)
+            == spec_parse_array_elements(input, l, next + 1, new_acc, f));
+        let rest = lemma_elements_sound(input, l, next + 1, new_acc, f);
+        lemma_separator_tokens(input, l, next as int, VALUE_SEPARATOR());
+        lemma_gap(input, l, (next + 1) as int);
+        let spans = seq![span] + rest;
+        let es = v->Array_elements;
+        assert(es.take(acc.len() as int) =~= acc) by {
+            assert(es.take(new_acc.len() as int) == new_acc);
+            assert forall|k: int| 0 <= k < acc.len() implies es[k] == acc[k] by {
+                assert(es.take(new_acc.len() as int)[k] == new_acc[k]);
+            }
+        }
+        assert(es[acc.len() as int] == val) by {
+            assert(es.take(new_acc.len() as int)[acc.len() as int] == new_acc[acc.len() as int]);
+        }
+        assert(spec_structural(input, span.1, rest[0].0, VALUE_SEPARATOR()));
+        assert forall|k: int| 0 <= k < spans.len() implies (#[trigger] spans[k]).0 < spans[k].1
+            && spec_value(input, spans[k].0, spans[k].1, es[acc.len() + k]) by {
+            if k > 0 {
+                assert(spans[k] == rest[k - 1]);
+                assert(es[acc.len() + k] == es[new_acc.len() + (k - 1)]);
+            }
+        }
+        assert forall|k: int| 0 <= k < spans.len() - 1 implies
+            spec_structural(input, (#[trigger] spans[k]).1, spans[k + 1].0, VALUE_SEPARATOR()) by {
+            if k > 0 {
+                assert(spans[k] == rest[k - 1] && spans[k + 1] == rest[k]);
+            }
+        }
+        assert(spans[spans.len() - 1] == rest[rest.len() - 1]);
+        spans
+    }
+}
+
+/// Soundness for an object whose `{` is token `idx - 1`.
+proof fn lemma_object_sound(input: Seq<u8>, l: Seq<Token>, idx: nat, f: nat)
+    requires
+        spec_tokens_follow(input, l),
+        1 <= idx <= l.len(),
+        l[idx - 1].kind == TokenKind::ObjectStart,
+        spec_parse_object(input, l, idx, f) is Some,
+    ensures ({
+        let (v, j) = spec_parse_object(input, l, idx, f).unwrap();
+        &&& idx < j <= l.len()
+        &&& l[idx - 1].start < l[j - 1].end
+        &&& spec_value(input, l[idx - 1].start as nat, l[j - 1].end as nat, v)
+    }),
+    decreases f, l.len() - idx, 1nat,
+{
+    hide(spec_ws);
+    lemma_token_at(input, l, idx - 1);
+    lemma_token_at(input, l, idx as int);
+    let a = l[idx - 1].start as nat;
+    let (v, j) = spec_parse_object(input, l, idx, f).unwrap();
+    if l[idx as int].kind == TokenKind::ObjectEnd {
+        let spans: Seq<(nat, nat, nat, nat)> = seq![];
+        assert(j == idx + 1);
+        lemma_gap(input, l, idx as int);
+        assert(spec_object_layout(input, a, l[j - 1].end as nat, spans));
+        assert(v == JsonValueSpec::Object { entries: Seq::empty() });
+        assert(spec_distinct_keys(v->Object_entries));
+        assert(spec_value(input, a, l[j - 1].end as nat, v));
+    } else {
+        let spans = lemma_members_sound(input, l, idx, Seq::empty(), f);
+        lemma_gap(input, l, idx as int);
+        lemma_token_at(input, l, j - 1);
+        let entries = v->Object_entries;
+        assert(entries.take(0) =~= Seq::<(Seq<u8>, JsonValueSpec)>::empty());
+        assert(spec_object_layout(input, a, l[j - 1].end as nat, spans));
+        assert forall|k: int| 0 <= k < entries.len() implies {
+            &&& spec_string(input, spans[k].0, spans[k].1, (#[trigger] entries[k]).0)
+            &&& spec_value(input, spans[k].2, spans[k].3, entries[k].1)
+        } by {
+            assert(entries[k] == entries[0 + k]);
+        }
+        assert(v == JsonValueSpec::Object { entries });
+        assert(spans.len() == entries.len());
+        assert(spec_value(input, a, l[j - 1].end as nat, v));
+    }
+}
+
+/// Soundness for object members from token `idx` on, with `acc` parsed so far.
+/// Returns the key and value spans of the remaining members.
+proof fn lemma_members_sound(
+    input: Seq<u8>, l: Seq<Token>, idx: nat, acc: Seq<(Seq<u8>, JsonValueSpec)>, f: nat,
+) -> (spans: Seq<(nat, nat, nat, nat)>)
+    requires
+        spec_tokens_follow(input, l),
+        idx < l.len(),
+        spec_distinct_keys(acc),
+        spec_parse_object_members(input, l, idx, acc, f) is Some,
+    ensures ({
+        let (v, j) = spec_parse_object_members(input, l, idx, acc, f).unwrap();
+        let n = acc.len();
+        let es = v->Object_entries;
+        &&& idx < j <= l.len()
+        &&& v is Object
+        &&& es.len() == n + spans.len()
+        &&& es.take(n as int) == acc
+        &&& spec_distinct_keys(es)
+        &&& spans.len() >= 1
+        &&& spans[0].0 == l[idx as int].start
+        &&& forall|k: int| 0 <= k < spans.len() ==> {
+            &&& (#[trigger] spans[k]).0 < spans[k].1
+            &&& spans[k].2 < spans[k].3
+            &&& spec_structural(input, spans[k].1, spans[k].2, NAME_SEPARATOR())
+            &&& spec_string(input, spans[k].0, spans[k].1, es[n + k].0)
+            &&& spec_value(input, spans[k].2, spans[k].3, es[n + k].1)
+        }
+        &&& forall|k: int| 0 <= k < spans.len() - 1 ==>
+            spec_structural(input, (#[trigger] spans[k]).3, spans[k + 1].0, VALUE_SEPARATOR())
+        &&& l[j - 1].kind == TokenKind::ObjectEnd
+        &&& l[idx as int].start < spans[spans.len() - 1].3 <= l[j - 1].start
+        &&& spec_ws(input, spans[spans.len() - 1].3, l[j - 1].start as nat)
+        &&& input[l[j - 1].start as int] == END_OBJECT()
+        &&& l[j - 1].end == l[j - 1].start + 1
+    }),
+    decreases f, l.len() - idx, 0nat,
+{
+    hide(spec_ws);
+    let kt = l[idx as int];
+    lemma_token_at(input, l, idx as int);
+    lemma_token_at(input, l, (idx + 1) as int);
+    lemma_string_end_bounds(input, (kt.start + 1) as nat);
+    let key = spec_decode_string_token(input, kt.start as nat, kt.end as nat).unwrap();
+    lemma_string_sound(input, kt.start as nat, kt.end as nat, key);
+    let (val, next) = spec_parse_value(input, l, idx + 2, (f - 1) as nat).unwrap();
+    lemma_value_sound(input, l, idx + 2, (f - 1) as nat);
+    let new_acc = acc + seq![(key, val)];
+    lemma_gap(input, l, next as int);
+    let span = (kt.start as nat, kt.end as nat, l[(idx + 2) as int].start as nat, l[next - 1].end as nat);
+    lemma_separator_tokens(input, l, (idx + 1) as int, NAME_SEPARATOR());
+    lemma_gap(input, l, (idx + 1) as int);
+    lemma_gap(input, l, (idx + 2) as int);
+    assert(spec_structural(input, span.1, span.2, NAME_SEPARATOR()));
+    assert(spec_distinct_keys(new_acc)) by {
+        assert forall|x: int, y: int| 0 <= x < y < new_acc.len() implies
+            !(#[trigger] new_acc[x].0 =~= #[trigger] new_acc[y].0) by {
+            if y == acc.len() {
+                assert(new_acc[x] == acc[x]);
+            } else {
+                assert(new_acc[x] == acc[x] && new_acc[y] == acc[y]);
+            }
+        }
+    }
+    let (v, j) = spec_parse_object_members(input, l, idx, acc, f).unwrap();
+    if l[next as int].kind == TokenKind::ObjectEnd {
+        let spans = seq![span];
+        assert(j == next + 1);
+        assert(v->Object_entries =~= new_acc);
+        assert(new_acc.take(acc.len() as int) =~= acc);
+        assert(new_acc[acc.len() as int] == (key, val));
+        spans
+    } else {
+        assert(next + 1 < l.len());
+        assert(spec_parse_object_members(input, l, idx, acc, f)
+            == spec_parse_object_members(input, l, next + 1, new_acc, f));
+        let rest = lemma_members_sound(input, l, next + 1, new_acc, f);
+        lemma_separator_tokens(input, l, next as int, VALUE_SEPARATOR());
+        lemma_gap(input, l, (next + 1) as int);
+        let spans = seq![span] + rest;
+        let es = v->Object_entries;
+        assert(es.take(acc.len() as int) =~= acc) by {
+            assert forall|k: int| 0 <= k < acc.len() implies es[k] == acc[k] by {
+                assert(es.take(new_acc.len() as int)[k] == new_acc[k]);
+            }
+        }
+        assert(es[acc.len() as int] == (key, val)) by {
+            assert(es.take(new_acc.len() as int)[acc.len() as int] == new_acc[acc.len() as int]);
+        }
+        assert(spec_structural(input, span.3, rest[0].0, VALUE_SEPARATOR()));
+        assert forall|k: int| 0 <= k < spans.len() implies {
+            &&& (#[trigger] spans[k]).0 < spans[k].1
+            &&& spans[k].2 < spans[k].3
+            &&& spec_structural(input, spans[k].1, spans[k].2, NAME_SEPARATOR())
+            &&& spec_string(input, spans[k].0, spans[k].1, es[acc.len() + k].0)
+            &&& spec_value(input, spans[k].2, spans[k].3, es[acc.len() + k].1)
+        } by {
+            if k > 0 {
+                assert(spans[k] == rest[k - 1]);
+                assert(es[acc.len() + k] == es[new_acc.len() + (k - 1)]);
+            }
+        }
+        assert forall|k: int| 0 <= k < spans.len() - 1 implies
+            spec_structural(input, (#[trigger] spans[k]).3, spans[k + 1].0, VALUE_SEPARATOR()) by {
+            if k > 0 {
+                assert(spans[k] == rest[k - 1] && spans[k + 1] == rest[k]);
+            }
+        }
+        assert(spans[spans.len() - 1] == rest[rest.len() - 1]);
+        spans
+    }
+}
+
 } // verus!

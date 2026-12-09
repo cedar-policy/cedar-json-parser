@@ -830,7 +830,8 @@ pub(crate) enum TokenResult {
 ///
 /// This connects token *kinds* to their *content*, ensuring that:
 /// - Keyword tokens (`true`, `false`, `null`) have exactly the expected bytes
-/// - String tokens are delimited by `"` (opening quote at start)
+/// - String tokens span exactly one string literal: `spec_string_end` from the
+///   byte after the opening `"` reaches the token end
 /// - Single-character structural tokens have the correct byte
 /// - Number tokens start with '-' or a digit
 //
@@ -871,6 +872,7 @@ pub open spec fn token_content_valid(token: Token, input: Seq<u8>) -> bool {
         TokenKind::String => {
             input[token.start as int] == QUOTATION_MARK()
             && input[(token.end - 1) as int] == QUOTATION_MARK()
+            && spec_string_end(input, (token.start + 1) as nat) == Some(token.end as nat)
         },
         TokenKind::Number => {
             &&& (input[token.start as int] == DASH()

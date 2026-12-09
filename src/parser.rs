@@ -615,7 +615,8 @@ pub enum ParseJsonError {
 //
 // Completeness:
 //= https://www.rfc-editor.org/rfc/rfc8259#section-9
-//= type=todo
+//= type=exception
+//= reason=Proven complete for the grammar in grammar_spec, nested at most MAX_NESTING_DEPTH deep. Texts with duplicate object keys or unpaired surrogate escapes conform to the RFC grammar but are rejected on purpose.
 //# A JSON parser MUST accept all texts that conform to the JSON grammar.
 //
 pub fn parse_json(input: &[u8]) -> (result: Result<JsonValue, ParseJsonError>)

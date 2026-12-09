@@ -981,4 +981,131 @@ proof fn lemma_members_sound(
     }
 }
 
+// =============================================================================
+// Whole texts
+// =============================================================================
+
+/// Soundness: a token-level parse of a tokenization of `input` is a JSON text.
+pub(crate) proof fn lemma_json_text_sound(input: Seq<u8>, tokens: Seq<Token>)
+    requires
+        spec_is_tokenization_of(input, tokens),
+        spec_parse_json(input, tokens) is Some,
+    ensures
+        spec_json_text(input, spec_parse_json(input, tokens).unwrap()),
+{
+    lemma_tokenization_follows(input, tokens);
+    let n = tokens.len();
+    lemma_value_sound(input, tokens, 0, n);
+    let s = spec_parse_json(input, tokens).unwrap();
+    lemma_token_at(input, tokens, 0);
+    let a = tokens[0].start as nat;
+    let b = tokens[n - 1].end as nat;
+    assert(spec_ws(input, 0, a));
+    assert(spec_ws(input, b, input.len()));
+    assert(spec_value(input, a, b, s));
+}
+
+/// The per-token facts of a tokenization (see `spec_token_follows`), and that
+/// the bytes after the last token are whitespace.
+pub(crate) proof fn lemma_tokenization_follows(input: Seq<u8>, tokens: Seq<Token>)
+    requires
+        spec_is_tokenization_of(input, tokens),
+    ensures
+        spec_tokens_follow(input, tokens),
+        spec_prev_end(tokens, tokens.len() as int) <= input.len(),
+        forall|k: int| spec_prev_end(tokens, tokens.len() as int) <= k < input.len()
+            ==> spec_is_whitespace(#[trigger] input[k]),
+{
+    assert forall|i: int| 0 <= i < tokens.len() implies #[trigger] spec_token_follows(input, tokens, i) by {
+        reveal(spec_token_follows);
+        assert(tokens[i].start >= 0);
+        if i > 0 {
+            assert(tokens[i - 1].end <= tokens[i].start);
+        }
+    }
+}
+
+/// Completeness: the canonical tokens of a JSON text parse to its value, the
+/// text is tokenizable, and the tokenizer's depth counter never exceeds the
+/// value's nesting depth.
+pub(crate) proof fn lemma_json_text_complete(input: Seq<u8>, s: JsonValueSpec)
+    requires
+        input.len() <= usize::MAX,
+        spec_json_text(input, s),
+    ensures
+        spec_parse_json(input, spec_lex_from(input, 0)) == Some(s),
+        spec_tokenizable(input),
+        forall|d: nat, m: int|
+            #![trigger spec_depth_le(s, d), spec_depth_counter(spec_lex_from(input, 0).take(m))]
+            spec_depth_le(s, d) && 0 <= m <= spec_lex_from(input, 0).len() ==>
+            spec_depth_counter(spec_lex_from(input, 0).take(m)) <= d,
+{
+    let (a, b) = choose|a: nat, b: nat| #[trigger] spec_ws(input, 0, a) && spec_value(input, a, b, s)
+        && #[trigger] spec_ws(input, b, input.len());
+    let l = spec_lex_from(input, 0);
+    lemma_lex_ws(input, 0, a);
+    lemma_lex_ws(input, b, input.len());
+    assert(spec_lex_from(input, input.len()) =~= Seq::<Token>::empty()) by {
+        lemma_skip_ws_exact(input, input.len(), input.len());
+    }
+    assert(spec_tokenizable_from(input, input.len())) by {
+        lemma_skip_ws_exact(input, input.len(), input.len());
+    }
+    if b < input.len() {
+        assert(spec_is_whitespace(input[b as int]));
+    }
+    assert(l.skip(0) =~= l);
+    let j = lemma_value_complete(input, a, b, s, l, 0);
+    assert(j == l.len()) by {
+        assert(l.skip(j).len() == 0);
+    }
+    assert(spec_parse_value(input, l, 0, l.len()) == Some((s, l.len())));
+    assert(l.take(0) =~= Seq::<Token>::empty());
+    assert forall|d: nat, m: int|
+        #![trigger spec_depth_le(s, d), spec_depth_counter(spec_lex_from(input, 0).take(m))]
+        spec_depth_le(s, d) && 0 <= m <= spec_lex_from(input, 0).len() implies
+        spec_depth_counter(spec_lex_from(input, 0).take(m)) <= d by {
+        assert(spec_depth_counter(l.take(m)) <= spec_depth_counter(l.take(0)) + d);
+    }
+}
+
+/// No JSON text within the nesting limit is rejected by the tokenizer.
+pub(crate) proof fn lemma_tokenize_err_no_text(input: Seq<u8>)
+    requires
+        input.len() <= usize::MAX,
+        !spec_tokenizable(input) || exists|k: int|
+            0 < k <= spec_lex_from(input, 0).len()
+            && #[trigger] spec_depth_counter(spec_lex_from(input, 0).take(k)) > MAX_NESTING_DEPTH,
+    ensures
+        forall|s: JsonValueSpec|
+            #[trigger] spec_json_text(input, s) ==> !spec_depth_le(s, MAX_NESTING_DEPTH as nat),
+{
+    assert forall|s: JsonValueSpec| #[trigger] spec_json_text(input, s)
+        implies !spec_depth_le(s, MAX_NESTING_DEPTH as nat) by {
+        lemma_json_text_complete(input, s);
+        if spec_tokenizable(input) && spec_depth_le(s, MAX_NESTING_DEPTH as nat) {
+            let lex = spec_lex_from(input, 0);
+            let k = choose|k: int| 0 < k <= lex.len()
+                && #[trigger] spec_depth_counter(lex.take(k)) > MAX_NESTING_DEPTH;
+            assert(spec_depth_counter(lex.take(k)) <= MAX_NESTING_DEPTH as nat);
+        }
+    }
+}
+
+/// Every tokenization of a JSON text parses to its value.
+pub(crate) proof fn lemma_tokenization_parses_text(input: Seq<u8>, tokens: Seq<Token>)
+    requires
+        input.len() <= usize::MAX,
+        spec_is_tokenization_of(input, tokens),
+    ensures
+        forall|s: JsonValueSpec| #[trigger] spec_json_text(input, s) ==>
+            spec_parse_json(input, tokens) == Some(s),
+{
+    lemma_tokenization_unique(input, tokens);
+    assert forall|s: JsonValueSpec| #[trigger] spec_json_text(input, s) implies
+        spec_parse_json(input, tokens) == Some(s) by {
+        lemma_json_text_complete(input, s);
+    }
+}
+
 } // verus!

@@ -1,4 +1,5 @@
 use crate::byte_specs::*;
+use crate::token_lemmas::*;
 use vstd::prelude::*;
 use vstd::utf8::*;
 
@@ -1245,7 +1246,9 @@ pub(crate) fn tokenize_all(input: &[u8]) -> (result: Result<Vec<Token>, Tokenize
     ensures
         match result {
             Ok(tokens) => spec_is_tokenization_of(input@, tokens@),
-            Err(TokenizeError::NestingTooDeep { .. }) => true,
+            Err(TokenizeError::NestingTooDeep { .. }) => exists|k: int|
+                0 < k <= spec_lex_from(input@, 0).len()
+                && #[trigger] spec_depth_counter(spec_lex_from(input@, 0).take(k)) > MAX_NESTING_DEPTH,
             Err(_) => !spec_tokenizable(input@),
         },
 {
@@ -1259,11 +1262,18 @@ pub(crate) fn tokenize_all(input: &[u8]) -> (result: Result<Vec<Token>, Tokenize
             depth <= MAX_NESTING_DEPTH,
             // Completeness: if input is tokenizable, it's still tokenizable from here
             spec_tokenizable(input@) ==> spec_tokenizable_from(input@, pos as nat),
+            // The tokens so far are a prefix of the canonical token stream, and
+            // `depth` is the nesting counter over them
+            tokens@ + spec_lex_from(input@, pos as nat) == spec_lex_from(input@, 0),
+            depth == spec_depth_counter(tokens@),
         decreases input.len() - pos,
     {
         match get_token(input, pos) {
             TokenResult::Ok { token } => {
                 let new_pos = token.end;
+                proof {
+                    lemma_lex_push(input@, tokens@, pos as nat, token);
+                }
                 match token.kind {
                     TokenKind::ArrayStart | TokenKind::ObjectStart => {
                         depth = depth + 1;

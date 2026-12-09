@@ -265,4 +265,41 @@ pub(crate) proof fn lemma_lex_from_unfold(input: Seq<u8>, pos: nat)
     lemma_next_token_bounds(input, pos);
 }
 
+/// Appending the next token found from `pos` keeps `tokens` a prefix of the
+/// canonical token stream, and steps the depth counter by that token.
+pub(crate) proof fn lemma_lex_push(input: Seq<u8>, tokens: Seq<Token>, pos: nat, token: Token)
+    requires
+        pos <= input.len(),
+        tokens + spec_lex_from(input, pos) == spec_lex_from(input, 0),
+        token_content_valid(token, input),
+        pos <= token.start,
+        forall|k: int| pos <= k < token.start ==> spec_is_whitespace(#[trigger] input[k]),
+    ensures ({
+        let pushed = tokens.push(token);
+        &&& pushed + spec_lex_from(input, token.end as nat) == spec_lex_from(input, 0)
+        &&& spec_lex_from(input, 0).take(pushed.len() as int) == pushed
+        &&& pushed.len() <= spec_lex_from(input, 0).len()
+        &&& spec_depth_counter(pushed) == ({
+            let c = spec_depth_counter(tokens);
+            match token.kind {
+                TokenKind::ArrayStart | TokenKind::ObjectStart => c + 1,
+                TokenKind::ArrayEnd | TokenKind::ObjectEnd => if c > 0 { (c - 1) as nat } else { 0 },
+                _ => c,
+            }
+        })
+    }),
+{
+    lemma_valid_token_is_next(input, token, pos);
+    lemma_lex_from_unfold(input, pos);
+    let lex = spec_lex_from(input, 0);
+    let pushed = tokens.push(token);
+    assert(pushed + spec_lex_from(input, token.end as nat) =~= lex);
+    assert(lex.take(pushed.len() as int) =~= pushed) by {
+        assert forall|k: int| 0 <= k < pushed.len() implies lex[k] == pushed[k] by {
+            assert(lex[k] == (pushed + spec_lex_from(input, token.end as nat))[k]);
+        }
+    }
+    assert(pushed.drop_last() =~= tokens);
+}
+
 } // verus!

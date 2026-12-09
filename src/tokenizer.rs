@@ -1056,6 +1056,36 @@ pub enum TokenizeError {
     NestingTooDeep { pos: usize },
 }
 
+/// Spec: `tokens` is a faithful tokenization of `input`: every token is a
+/// non-empty span inside the input, tokens are ordered and non-overlapping,
+/// each token's kind matches the bytes of its span, and all bytes outside the
+/// tokens (before the first, between tokens, after the last) are whitespace.
+pub open spec fn tokens_cover_input(input: Seq<u8>, tokens: Seq<Token>) -> bool {
+    &&& forall|i: int| 0 <= i && i < tokens.len() ==> {
+        let t = #[trigger] tokens[i];
+        t.start < t.end && t.end <= input.len()
+    }
+    // Tokens are ordered and non-overlapping
+    &&& forall|i: int, j: int| 0 <= i && i < j && j < tokens.len() ==> {
+        (#[trigger] tokens[i]).end <= (#[trigger] tokens[j]).start
+    }
+    // Every token's kind matches the actual input bytes at its span
+    &&& forall|i: int| 0 <= i && i < tokens.len() ==> {
+        token_content_valid(#[trigger] tokens[i], input)
+    }
+    // Gaps between tokens are all whitespace
+    &&& forall|i: int| #[trigger] tokens[i].start >= 0 && 0 <= i && i < tokens.len() ==>
+        forall|k: int| #![auto]
+            (if i == 0 { 0int } else { tokens[i - 1].end as int }) <= k
+            && k < tokens[i].start
+            ==> spec_is_whitespace(input[k])
+    // Trailing bytes after the last token are all whitespace
+    &&& forall|k: int|
+        (if tokens.len() > 0 { tokens[tokens.len() - 1].end as int } else { 0int }) <= k
+        && k < input.len()
+        ==> spec_is_whitespace(#[trigger] input[k])
+}
+
 /// Tokenize the entire input, collecting tokens into a Vec.
 ///
 /// Proven properties:
@@ -1067,32 +1097,7 @@ pub enum TokenizeError {
 pub(crate) fn tokenize_all(input: &[u8]) -> (result: Result<Vec<Token>, TokenizeError>)
     ensures
         match result {
-            Ok(tokens) => {
-                // All tokens have valid, non-empty spans within the input
-                &&& forall|i: int| 0 <= i && i < tokens@.len() ==> {
-                    let t = #[trigger] tokens@[i];
-                    t.start < t.end && t.end <= input@.len()
-                }
-                // Tokens are ordered and non-overlapping
-                &&& forall|i: int, j: int| 0 <= i && i < j && j < tokens@.len() ==> {
-                    (#[trigger] tokens@[i]).end <= (#[trigger] tokens@[j]).start
-                }
-                // Every token's kind matches the actual input bytes at its span
-                &&& forall|i: int| 0 <= i && i < tokens@.len() ==> {
-                    token_content_valid(#[trigger] tokens@[i], input@)
-                }
-                // Gaps between tokens are all whitespace
-                &&& forall|i: int| #[trigger] tokens@[i].start >= 0 && 0 <= i && i < tokens@.len() ==>
-                    forall|k: int| #![auto]
-                        (if i == 0 { 0int } else { tokens@[i - 1].end as int }) <= k
-                        && k < tokens@[i].start
-                        ==> spec_is_whitespace(input@[k])
-                // Trailing bytes after the last token are all whitespace
-                &&& forall|k: int|
-                    (if tokens@.len() > 0 { tokens@[tokens@.len() - 1].end as int } else { 0int }) <= k
-                    && k < input@.len()
-                    ==> spec_is_whitespace(#[trigger] input@[k])
-            },
+            Ok(tokens) => tokens_cover_input(input@, tokens@),
             Err(TokenizeError::NestingTooDeep { .. }) => true,
             Err(_) => !spec_tokenizable(input@),
         },

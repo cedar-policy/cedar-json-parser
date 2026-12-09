@@ -1,7 +1,7 @@
 use crate::dedup::slices_equal;
 use crate::escape::{decode_json_escapes_bytes, DecodeResult};
 use crate::json_spec::*;
-use crate::tokenizer::{tokenize_all, Token, TokenKind, TokenizeError};
+use crate::tokenizer::*;
 use vstd::prelude::*;
 
 verus! {
@@ -524,12 +524,14 @@ pub enum ParseJsonError {
 /// tokenizer and parser.
 ///
 /// Functional correctness: on success, the returned value matches the
-/// mathematical specification `spec_parse_json` applied to the tokenized input.
+/// mathematical specification `spec_parse_json` applied to a token sequence
+/// that `tokens_cover_input` relates to `input`.
 pub fn parse_json(input: &[u8]) -> (result: Result<JsonValue, ParseJsonError>)
     ensures
         match result {
             Ok(value) => exists|tokens: Seq<Token>|
-                spec_parse_json(input@, tokens) is Some
+                tokens_cover_input(input@, tokens)
+                && spec_parse_json(input@, tokens) is Some
                 && value_matches_spec(value, #[trigger] spec_parse_json(input@, tokens).unwrap(), input@),
             Err(_) => true,
         },

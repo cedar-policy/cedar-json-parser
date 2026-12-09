@@ -516,16 +516,27 @@ N/A — informational/interoperability guidance.
 > A JSON parser MUST accept all texts that conform to the JSON grammar.
 
 ⚠️ PARTIAL
-  - SOUNDNESS proven: if `parse_json` returns Ok, the result matches `spec_parse_json`.
-  - TOKENIZER COMPLETENESS proven: `tokenize_all` returns `Err` only when
-    `!spec_tokenizable(input@)` — i.e., the input is genuinely not a valid
-    sequence of JSON tokens. This means the tokenizer accepts all tokenizable
-    inputs and rejects only invalid ones.
+  - SOUNDNESS proven: if `parse_json` returns Ok, there is a token sequence
+    `tokens` such that `tokens_cover_input(input, tokens)` (tokens are ordered,
+    non-overlapping spans of the input whose bytes match their kinds, and every
+    byte outside them is whitespace), `spec_parse_json(input, tokens)` is Some,
+    and the result matches it. `tokens_cover_input` is the same predicate
+    `tokenize_all` guarantees, so the tokens are tied to the input.
+    The token-level spec `spec_parse_json` is still the implementation's own
+    spec; a byte-level RFC grammar spec independent of it does not exist yet.
+  - TOKENIZER COMPLETENESS proven, up to the nesting limit: `tokenize_all`
+    returns `Err` only when `!spec_tokenizable(input@)` (the input is not a
+    valid sequence of JSON tokens), or with `NestingTooDeep` when `[`/`{`
+    nesting exceeds `MAX_NESTING_DEPTH` (1024). The postcondition for
+    `NestingTooDeep` is `true`, so it is not tied to `spec_tokenizable`.
+    `spec_tokenizable` is lexical only: it says the input splits into tokens,
+    not that the tokens form a JSON value.
   - PARSER COMPLETENESS not proven: we don't yet prove that every well-formed
     token stream causes `parse_value` to return Ok (as opposed to Err).
   - The `ParseResult::Err` postcondition is simply `true` (no guarantees on failure).
   - Remaining work to fully prove this requirement:
-    (a) ✅ DONE: Tokenizer completeness (tokenize_all returns Ok for valid input)
+    (a) ✅ DONE: Tokenizer completeness (tokenize_all returns Err only for
+        non-tokenizable input or NestingTooDeep)
     (b) Proving fuel sufficiency (spec_parse_value with sufficient fuel always
         returns Some for well-formed token streams)
     (c) Proving parser completeness (parse_value returns Ok when spec_parse_value
@@ -544,10 +555,17 @@ N/A — informational. No explicit size limit in this implementation (bounded
 > An implementation may set limits on the maximum depth of nesting.
 
 ⚠️ PARTIAL
-  The parser uses `gas` (fuel) parameter which effectively limits nesting depth
-  to `tokens.len()`. This is a generous bound but technically a limit. The fuel
-  sufficiency proof (showing this bound is always enough for valid input) is not
-  yet done.
+  The tokenizer enforces the limit: `tokenize_all` returns `NestingTooDeep`
+  when its depth counter exceeds `MAX_NESTING_DEPTH` (1024). The only proven
+  fact about the counter is the loop invariant `depth <= MAX_NESTING_DEPTH`.
+  It is not proven that the counter equals the true nesting depth of the
+  tokens, and it is not proven that inputs at or below the limit are accepted.
+  The latter is part of the unproven parser completeness (gap 1).
+
+  Separately, the parser uses `gas` (fuel) = `tokens.len()`. The fuel
+  sufficiency proof (showing this bound is always enough for a well-formed
+  token stream) is not yet done. Fuel is a proof device and is unrelated to
+  the 1024 limit.
 
 > An implementation may set limits on the range and precision of
 > numbers.
@@ -602,11 +620,13 @@ Partial (⚠️):
 
   1. Completeness — accept all valid texts (§9)
      - Soundness (Ok → correct) is proven. Full completeness (valid → Ok) is not.
-     - Tokenizer completeness IS proven: `tokenize_all` returns `Err` only when
-       `!spec_tokenizable(input@)`. Spec functions `spec_next_token`,
-       `spec_string_end`, `spec_number_end` define what constitutes a valid token
-       stream, and all error paths in the tokenizer are proven to correspond to
-       spec failures.
+     - Tokenizer completeness IS proven, except for nesting: `tokenize_all`
+       returns `Err` only when `!spec_tokenizable(input@)` or with
+       `NestingTooDeep` (depth > `MAX_NESTING_DEPTH` = 1024). Spec functions
+       `spec_next_token`, `spec_string_end`, `spec_number_end` define what
+       constitutes a valid token stream, and all other error paths in the
+       tokenizer are proven to correspond to spec failures. A completeness
+       theorem for `parse_json` must assume depth <= `MAX_NESTING_DEPTH`.
      - Severity: LOW-MEDIUM — the hard part (tokenizer completeness) is done.
        Remaining: fuel sufficiency + parser completeness.
      - Fix: Prove `spec_parse_value(input, tokens, 0, tokens.len())` returns

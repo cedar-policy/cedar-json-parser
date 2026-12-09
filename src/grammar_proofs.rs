@@ -1118,6 +1118,19 @@ pub(crate) proof fn lemma_json_text_complete(input: Seq<u8>, s: JsonValueSpec)
     }
 }
 
+/// The grammar is unambiguous: a JSON text denotes exactly one value.
+pub(crate) proof fn lemma_json_text_unique(input: Seq<u8>, s1: JsonValueSpec, s2: JsonValueSpec)
+    requires
+        input.len() <= usize::MAX,
+        spec_json_text(input, s1),
+        spec_json_text(input, s2),
+    ensures
+        s1 == s2,
+{
+    lemma_json_text_complete(input, s1);
+    lemma_json_text_complete(input, s2);
+}
+
 /// No JSON text within the nesting limit is rejected by the tokenizer.
 pub(crate) proof fn lemma_tokenize_err_no_text(input: Seq<u8>)
     requires

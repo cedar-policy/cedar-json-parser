@@ -124,7 +124,7 @@ pub(crate) fn parse_value(input: &[u8], tokens: &[Token], idx: usize, gas: usize
                         spec_parse_value(input@, tokens@, idx as nat, gas as nat).unwrap().0,
                         input@)
             },
-            ParseResult::Err { .. } => true,
+            ParseResult::Err { .. } => spec_parse_value(input@, tokens@, idx as nat, gas as nat) is None,
         },
     decreases gas, 2nat,
 {
@@ -222,7 +222,7 @@ fn parse_array_body(input: &[u8], tokens: &[Token], cur_start: usize, gas: usize
                         spec_parse_array(input@, tokens@, cur_start as nat, gas as nat).unwrap().0,
                         input@)
             },
-            ParseResult::Err { .. } => true,
+            ParseResult::Err { .. } => spec_parse_array(input@, tokens@, cur_start as nat, gas as nat) is None,
         },
     decreases gas, 1nat,
 {
@@ -374,7 +374,7 @@ fn parse_object_body(input: &[u8], tokens: &[Token], cur_start: usize, gas: usiz
                         spec_parse_object(input@, tokens@, cur_start as nat, gas as nat).unwrap().0,
                         input@)
             },
-            ParseResult::Err { .. } => true,
+            ParseResult::Err { .. } => spec_parse_object(input@, tokens@, cur_start as nat, gas as nat) is None,
         },
     decreases gas, 0nat,
 {
@@ -455,7 +455,8 @@ fn parse_object_body(input: &[u8], tokens: &[Token], cur_start: usize, gas: usiz
         while dup_idx < entries.len() && !found_dup
             invariant
                 dup_idx <= entries@.len(),
-                found_dup ==> dup_idx < entries@.len(),
+                found_dup ==> dup_idx < entries@.len()
+                    && entries@[dup_idx as int].decoded_key@ =~= decoded_key@,
                 // All entries before dup_idx differ from decoded_key
                 !found_dup ==> forall|k: int| #![auto] 0 <= k && k < dup_idx as int ==>
                     !(entries@[k].decoded_key@ =~= decoded_key@),
@@ -553,7 +554,7 @@ fn parse(input: &[u8], tokens: &[Token]) -> (result: ParseResult)
                 &&& spec_parse_json(input@, tokens@) is Some
                 &&& value_matches_spec(value, spec_parse_json(input@, tokens@).unwrap(), input@)
             },
-            ParseResult::Err { .. } => true,
+            ParseResult::Err { .. } => spec_parse_json(input@, tokens@) is None,
         },
 {
     let gas = tokens.len();
@@ -587,13 +588,16 @@ pub enum ParseJsonError {
 /// This is the primary entry point that combines tokenization and parsing
 /// in verified code. [`parse_json`] has no `requires` clauses and ensures
 /// soundness: on success, the returned value matches the specification `spec_parse_json`.
+/// On a parse error, `spec_parse_json` is `None` for the tokens produced, and by
+/// `lemma_parse_json_fuel_sufficient` no fuel makes those tokens parse as one value.
 ///
-/// The intermediate tokenization step is proven sound and complete relative to the RFC8259 spec.
+/// The tokenizer is complete except for inputs nested deeper than `MAX_NESTING_DEPTH`.
 //
-// Soundness (Ok => matches spec_parse_json) and tokenizer completeness are
-// proven. Full parser completeness (fuel sufficiency + parse_value
-// completeness) is not yet proven, so this MUST is not fully satisfied; it is
-// tracked as outstanding work rather than a deliberate exception.
+// Soundness (Ok => matches spec_parse_json), tokenizer completeness up to the
+// nesting limit, and parser completeness relative to the token-level spec are
+// proven. Completeness relative to a byte-level grammar spec is not yet
+// proven, so this MUST is not fully satisfied; it is tracked as outstanding
+// work rather than a deliberate exception.
 //
 // `tokenize_all` strips leading/inner/trailing whitespace and `parse` consumes
 // exactly one value over all tokens, so on success the document is `ws value ws`
@@ -619,7 +623,11 @@ pub fn parse_json(input: &[u8]) -> (result: Result<JsonValue, ParseJsonError>)
                 tokenizer::spec_is_tokenization_of(input@, tokens)
                 && spec_parse_json(input@, tokens) is Some
                 && value_matches_spec(value, #[trigger] spec_parse_json(input@, tokens).unwrap(), input@),
-            Err(_) => true,
+            Err(ParseJsonError::Tokenize { err: TokenizeError::NestingTooDeep { .. } }) => true,
+            Err(ParseJsonError::Tokenize { .. }) => !tokenizer::spec_tokenizable(input@),
+            Err(ParseJsonError::Parse { .. }) => exists|tokens: Seq<Token>|
+                tokenizer::spec_is_tokenization_of(input@, tokens)
+                && #[trigger] spec_parse_json(input@, tokens) is None,
         },
 {
     let tokens = match tokenize_all(input) {

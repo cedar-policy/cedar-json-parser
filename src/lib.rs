@@ -16,12 +16,15 @@
 //! - **Safety**: the parser never panics on arbitrary inputs, unless an out-of-memory or a
 //!   stack overflow occurs. The tokenizer does limit nesting to [`tokenizer::MAX_NESTING_DEPTH`]
 //!   to avoid such cases.
-//! - **Tokenizer completeness**: given a valid string of JSON tokens, the tokenizer will generate
-//!   Ok(..) with a list of tokens.
+//! - **Tokenizer completeness**: given a valid string of JSON tokens nested at most
+//!   [`MAX_NESTING_DEPTH`] deep, the tokenizer will generate Ok(..) with a list of tokens.
+//! - **Token-level parser completeness**: if the token stream parses as one JSON value under the
+//!   token-level spec `spec_parse_json`, the parser returns Ok(..).
 //!
 //! ## Unverified
 //! - **Parser completeness**: we do not have a proof that the parser will succeed for every valid
-//!   input string.
+//!   input string. This needs a byte-level spec of the grammar and a proof that the tokenizer's
+//!   output parses whenever the input is in that grammar.
 //!
 //! ## Usage
 //!

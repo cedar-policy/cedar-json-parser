@@ -664,6 +664,12 @@ pub open spec fn spec_string_end(input: Seq<u8>, pos: nat) -> Option<nat>
 //= type=implication
 //# string = quotation-mark *char quotation-mark
 //
+// The closing quote is the byte 0x22 (and `get_token` dispatches here on an
+// opening 0x22), as `token_content_valid` states for String tokens.
+//= https://www.rfc-editor.org/rfc/rfc8259#section-7
+//= type=implication
+//# quotation-mark = %x22      ; "
+//
 pub(crate) fn consume_string(input: &[u8], pos: usize) -> (result: StringResult)
     requires
         pos <= input@.len(),

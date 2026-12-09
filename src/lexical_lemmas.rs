@@ -433,6 +433,8 @@ pub(crate) proof fn lemma_string_complete(input: Seq<u8>, a: nat, b: nat, decode
     requires
         spec_string(input, a, b, decoded),
     ensures
+        a + 2 <= b <= input.len(),
+        input[a as int] == QUOTATION_MARK(),
         spec_string_end(input, a + 1) == Some(b),
         spec_decode(input, a + 1, (b - 1) as nat) == Some(decoded),
 {

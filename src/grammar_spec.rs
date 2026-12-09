@@ -11,13 +11,21 @@
 //! (RFC 8259 §8.1). Decoded strings are UTF-8 bytes.
 //!
 //! The spec does not refer to tokens, the tokenizer, or the token-level parse
-//! spec in `json_spec`. It only uses byte constants, character classes, and the
-//! UTF-8 encoding from `byte_specs`, and the value type `JsonValueSpec`.
+//! spec in `json_spec`. It uses the value type `JsonValueSpec` and these
+//! definitions from `byte_specs`:
+//! - byte constants (`QUOTATION_MARK()`, `LOWER_N()`, `BACKSPACE()`, ...);
+//! - `spec_is_whitespace`, `spec_is_ascii_digit`, `spec_is_hex_quad`, `spec_decode_hex4`;
+//! - `is_high_surrogate`, `is_low_surrogate`, `is_surrogate`, `is_unicode_scalar`,
+//!   `surrogate_pair_value`;
+//! - `spec_encode_code_point` (UTF-8 encoding of a code point).
 //!
 //! A value's span excludes surrounding whitespace. The ABNF attaches `ws` to the
 //! structural characters (`begin-array = ws %x5B ws`, ...); here that whitespace
 //! is part of the enclosing array or object, and `spec_json_text` allows it
-//! around the top-level value. Both describe the same language.
+//! around the top-level value. We believe both describe the same language; this
+//! is not proven.
+//!
+//! Example texts that the spec accepts or rejects are proven in `grammar_spec_examples`.
 
 use crate::byte_specs::*;
 use crate::json_spec::JsonValueSpec;
@@ -57,19 +65,24 @@ pub open spec fn spec_digits(input: Seq<u8>, a: nat, b: nat) -> bool {
     &&& forall|k: int| a <= k < b ==> spec_is_ascii_digit(#[trigger] input[k])
 }
 
+/// `input[a..b)` is `1*DIGIT`.
+pub open spec fn spec_at_least_one_digit(input: Seq<u8>, a: nat, b: nat) -> bool {
+    a < b && spec_digits(input, a, b)
+}
+
 /// `int = zero / ( digit1-9 *DIGIT )`
 pub open spec fn spec_int(input: Seq<u8>, a: nat, b: nat) -> bool {
     &&& a < b && b <= input.len()
     &&& if input[a as int] == ZERO() {
         b == a + 1
     } else {
-        0x31 <= input[a as int] <= 0x39 && spec_digits(input, a + 1, b)
+        ZERO() < input[a as int] <= NINE() && spec_digits(input, a + 1, b)  // digit1-9
     }
 }
 
 /// `[ frac ]` where `frac = decimal-point 1*DIGIT`
 pub open spec fn spec_opt_frac(input: Seq<u8>, a: nat, b: nat) -> bool {
-    a == b || (a + 1 < b && input[a as int] == DOT() && spec_digits(input, a + 1, b))
+    a == b || (input[a as int] == DOT() && spec_at_least_one_digit(input, a + 1, b))
 }
 
 /// `[ exp ]` where `exp = e [ minus / plus ] 1*DIGIT`
@@ -78,21 +91,21 @@ pub open spec fn spec_opt_exp(input: Seq<u8>, a: nat, b: nat) -> bool {
         &&& a < b && b <= input.len()
         &&& (input[a as int] == LOWER_E() || input[a as int] == UPPER_E())
         &&& if input[(a + 1) as int] == DASH() || input[(a + 1) as int] == PLUS() {
-            a + 2 < b && spec_digits(input, a + 2, b)
+            spec_at_least_one_digit(input, a + 2, b)
         } else {
-            a + 1 < b && spec_digits(input, a + 1, b)
+            spec_at_least_one_digit(input, a + 1, b)
         }
     }
 }
 
 /// `number = [ minus ] int [ frac ] [ exp ]`
 pub open spec fn spec_number(input: Seq<u8>, a: nat, b: nat) -> bool {
-    exists|m0: nat, m1: nat, m2: nat|
-        a <= m0 && m0 <= m1 && m1 <= m2 && m2 <= b
-        && (m0 == a || (m0 == a + 1 && input[a as int] == DASH()))
-        && #[trigger] spec_int(input, m0, m1)
-        && #[trigger] spec_opt_frac(input, m1, m2)
-        && #[trigger] spec_opt_exp(input, m2, b)
+    exists|int_start: nat, frac_start: nat, exp_start: nat|
+        a <= int_start && int_start <= frac_start && frac_start <= exp_start && exp_start <= b
+        && (int_start == a || (int_start == a + 1 && input[a as int] == DASH()))
+        && #[trigger] spec_int(input, int_start, frac_start)
+        && #[trigger] spec_opt_frac(input, frac_start, exp_start)
+        && #[trigger] spec_opt_exp(input, exp_start, b)
 }
 
 // =============================================================================
@@ -102,14 +115,14 @@ pub open spec fn spec_number(input: Seq<u8>, a: nat, b: nat) -> bool {
 /// The byte denoted by a two-character escape `\c`, if `c` is one of the
 /// eight characters allowed after `\` other than `u`.
 pub open spec fn spec_escaped_byte(c: u8) -> Option<u8> {
-    if c == 0x22 { Some(0x22) }       // \"  quotation mark
-    else if c == 0x5C { Some(0x5C) }  // \\  reverse solidus
-    else if c == 0x2F { Some(0x2F) }  // \/  solidus
-    else if c == 0x62 { Some(0x08) }  // \b  backspace
-    else if c == 0x66 { Some(0x0C) }  // \f  form feed
-    else if c == 0x6E { Some(0x0A) }  // \n  line feed
-    else if c == 0x72 { Some(0x0D) }  // \r  carriage return
-    else if c == 0x74 { Some(0x09) }  // \t  tab
+    if c == QUOTATION_MARK() { Some(QUOTATION_MARK()) }         // \"
+    else if c == REVERSE_SOLIDUS() { Some(REVERSE_SOLIDUS()) }  // \\
+    else if c == SOLIDUS() { Some(SOLIDUS()) }                  // \/
+    else if c == LOWER_B() { Some(BACKSPACE()) }                // \b
+    else if c == LOWER_F() { Some(FORMFEED()) }                 // \f
+    else if c == LOWER_N() { Some(NEWLINE()) }                  // \n
+    else if c == LOWER_R() { Some(CR()) }                       // \r
+    else if c == LOWER_T() { Some(TAB()) }                      // \t
     else { None }
 }
 
@@ -117,6 +130,7 @@ pub open spec fn spec_escaped_byte(c: u8) -> Option<u8> {
 /// scalar values, since the text is UTF-8 (RFC 8259 §8.1).
 pub open spec fn spec_unescaped_code_point(cp: u32) -> bool {
     &&& is_unicode_scalar(cp)
+    // No upper bound needed: `is_unicode_scalar` implies `cp <= 0x10FFFF`.
     &&& (0x20 <= cp <= 0x21 || 0x23 <= cp <= 0x5B || 0x5D <= cp)
 }
 
@@ -183,30 +197,44 @@ pub open spec fn spec_string(input: Seq<u8>, a: nat, b: nat, decoded: Seq<u8>) -
 // Values, arrays, objects (RFC 8259 §3, §4, §5)
 // =============================================================================
 
+/// Where an array element is in the input: `input[start..end)`.
+pub struct ValueSpan {
+    pub start: nat,
+    pub end: nat,
+}
+
+/// Where an object member is in the input: its key is `input[key_start..key_end)`
+/// and its value is `input[value_start..value_end)`.
+pub struct MemberSpan {
+    pub key_start: nat,
+    pub key_end: nat,
+    pub value_start: nat,
+    pub value_end: nat,
+}
+
 /// Layout of an array's elements inside `input[a..b)`, where `input[a]` is `[`
 /// and `input[b-1]` is `]`. Element `i` occupies `spans[i]`, and the gaps are
 /// `ws` after `[`, `ws , ws` between elements, and `ws` before `]`.
-pub open spec fn spec_array_layout(input: Seq<u8>, a: nat, b: nat, spans: Seq<(nat, nat)>) -> bool {
+pub open spec fn spec_array_layout(input: Seq<u8>, a: nat, b: nat, spans: Seq<ValueSpan>) -> bool {
     let n = spans.len();
     &&& a + 2 <= b && b <= input.len()
     &&& input[a as int] == BEGIN_ARRAY() && input[(b - 1) as int] == END_ARRAY()
     &&& if n == 0 {
         spec_ws(input, a + 1, (b - 1) as nat)
     } else {
-        &&& spec_ws(input, a + 1, spans[0].0)
-        &&& spec_ws(input, spans[n - 1].1, (b - 1) as nat)
-        &&& forall|i: int| 0 <= i < n ==> (#[trigger] spans[i]).0 < spans[i].1
+        &&& spec_ws(input, a + 1, spans[0].start)
+        &&& spec_ws(input, spans[n - 1].end, (b - 1) as nat)
+        &&& forall|i: int| 0 <= i < n ==> (#[trigger] spans[i]).start < spans[i].end
         &&& forall|i: int| 0 <= i < n - 1 ==>
-            spec_structural(input, (#[trigger] spans[i]).1, spans[i + 1].0, VALUE_SEPARATOR())
+            spec_structural(input, (#[trigger] spans[i]).end, spans[i + 1].start, VALUE_SEPARATOR())
     }
 }
 
 /// Layout of an object's members inside `input[a..b)`, where `input[a]` is `{`
-/// and `input[b-1]` is `}`. Member `i` has its key in `spans[i].0 .. spans[i].1`
-/// and its value in `spans[i].2 .. spans[i].3`. The gaps are `ws` after `{`,
+/// and `input[b-1]` is `}`. Member `i` occupies `spans[i]`, and the gaps are `ws` after `{`,
 /// `ws : ws` between key and value, `ws , ws` between members, and `ws` before `}`.
 pub open spec fn spec_object_layout(
-    input: Seq<u8>, a: nat, b: nat, spans: Seq<(nat, nat, nat, nat)>,
+    input: Seq<u8>, a: nat, b: nat, spans: Seq<MemberSpan>,
 ) -> bool {
     let n = spans.len();
     &&& a + 2 <= b && b <= input.len()
@@ -214,15 +242,15 @@ pub open spec fn spec_object_layout(
     &&& if n == 0 {
         spec_ws(input, a + 1, (b - 1) as nat)
     } else {
-        &&& spec_ws(input, a + 1, spans[0].0)
-        &&& spec_ws(input, spans[n - 1].3, (b - 1) as nat)
+        &&& spec_ws(input, a + 1, spans[0].key_start)
+        &&& spec_ws(input, spans[n - 1].value_end, (b - 1) as nat)
         &&& forall|i: int| 0 <= i < n ==> {
-            &&& (#[trigger] spans[i]).0 < spans[i].1
-            &&& spans[i].2 < spans[i].3
-            &&& spec_structural(input, spans[i].1, spans[i].2, NAME_SEPARATOR())
+            &&& (#[trigger] spans[i]).key_start < spans[i].key_end
+            &&& spans[i].value_start < spans[i].value_end
+            &&& spec_structural(input, spans[i].key_end, spans[i].value_start, NAME_SEPARATOR())
         }
         &&& forall|i: int| 0 <= i < n - 1 ==>
-            spec_structural(input, (#[trigger] spans[i]).3, spans[i + 1].0, VALUE_SEPARATOR())
+            spec_structural(input, (#[trigger] spans[i]).value_end, spans[i + 1].key_start, VALUE_SEPARATOR())
     }
 }
 
@@ -237,25 +265,30 @@ pub open spec fn spec_value(input: Seq<u8>, a: nat, b: nat, v: JsonValueSpec) ->
     decreases v,
 {
     match v {
-        JsonValueSpec::Null => spec_literal(input, a, b, seq![0x6Eu8, 0x75, 0x6C, 0x6C]),
-        JsonValueSpec::Bool { val: true } => spec_literal(input, a, b, seq![0x74u8, 0x72, 0x75, 0x65]),
+        // null
+        JsonValueSpec::Null =>
+            spec_literal(input, a, b, seq![LOWER_N(), LOWER_U(), LOWER_L(), LOWER_L()]),
+        // true
+        JsonValueSpec::Bool { val: true } =>
+            spec_literal(input, a, b, seq![LOWER_T(), LOWER_R(), LOWER_U(), LOWER_E()]),
+        // false
         JsonValueSpec::Bool { val: false } =>
-            spec_literal(input, a, b, seq![0x66u8, 0x61, 0x6C, 0x73, 0x65]),
+            spec_literal(input, a, b, seq![LOWER_F(), LOWER_A(), LOWER_L(), LOWER_S(), LOWER_E()]),
         JsonValueSpec::Number { bytes } =>
             spec_number(input, a, b) && bytes =~= input.subrange(a as int, b as int),
         JsonValueSpec::String { decoded } => spec_string(input, a, b, decoded),
-        JsonValueSpec::Array { elements } => exists|spans: Seq<(nat, nat)>|
+        JsonValueSpec::Array { elements } => exists|spans: Seq<ValueSpan>|
             #[trigger] spec_array_layout(input, a, b, spans)
             && spans.len() == elements.len()
             && forall|i: int| 0 <= i < elements.len() ==>
-                spec_value(input, spans[i].0, spans[i].1, #[trigger] elements[i]),
-        JsonValueSpec::Object { entries } => exists|spans: Seq<(nat, nat, nat, nat)>|
+                spec_value(input, spans[i].start, spans[i].end, #[trigger] elements[i]),
+        JsonValueSpec::Object { entries } => exists|spans: Seq<MemberSpan>|
             #[trigger] spec_object_layout(input, a, b, spans)
             && spans.len() == entries.len()
             && spec_distinct_keys(entries)
             && forall|i: int| 0 <= i < entries.len() ==> {
-                &&& spec_string(input, spans[i].0, spans[i].1, (#[trigger] entries[i]).0)
-                &&& spec_value(input, spans[i].2, spans[i].3, entries[i].1)
+                &&& spec_string(input, spans[i].key_start, spans[i].key_end, (#[trigger] entries[i]).0)
+                &&& spec_value(input, spans[i].value_start, spans[i].value_end, entries[i].1)
             },
     }
 }
@@ -278,119 +311,6 @@ pub open spec fn spec_depth_le(v: JsonValueSpec, d: nat) -> bool
             spec_depth_le((#[trigger] entries[i]).1, (d - 1) as nat),
         _ => true,
     }
-}
-
-// =============================================================================
-// Examples: the spec accepts some concrete texts
-// =============================================================================
-
-/// `null`
-proof fn example_null() {
-    let input = seq![0x6Eu8, 0x75, 0x6C, 0x6C];
-    assert(spec_value(input, 0, 4, JsonValueSpec::Null));
-    assert(spec_ws(input, 0, 0) && spec_ws(input, 4, 4));
-    assert(spec_json_text(input, JsonValueSpec::Null));
-}
-
-/// ` [1, "a"] `
-proof fn example_array() {
-    let input = seq![0x20u8, 0x5B, 0x31, 0x2C, 0x20, 0x22, 0x61, 0x22, 0x5D, 0x20];
-    let one = JsonValueSpec::Number { bytes: seq![0x31u8] };
-    let a = JsonValueSpec::String { decoded: seq![0x61u8] };
-    let v = JsonValueSpec::Array { elements: seq![one, a] };
-
-    assert(spec_int(input, 2, 3));
-    assert(spec_opt_frac(input, 3, 3) && spec_opt_exp(input, 3, 3));
-    assert(spec_number(input, 2, 3));
-    assert(input.subrange(2, 3) =~= seq![0x31u8]);
-    assert(spec_value(input, 2, 3, one));
-
-    assert(spec_encode_code_point(0x61) =~= seq![0x61u8]);
-    assert(spec_char(input, 6, 7, seq![0x61u8]));
-    let cuts = seq![6nat, 7nat];
-    let outs = seq![seq![0x61u8]];
-    assert(outs.flatten() =~= seq![0x61u8]) by {
-        reveal_with_fuel(Seq::flatten, 2);
-    }
-    assert(cuts.len() == 2 && outs.len() == 1);
-    assert(cuts[0] == 6 && cuts[1] == 7 && outs[0] == seq![0x61u8]);
-    assert(forall|i: int| 0 <= i < outs.len() ==>
-        spec_char(input, cuts[i], #[trigger] cuts[i + 1], outs[i]));
-    assert(spec_chars(input, 6, 7, seq![0x61u8]));
-    assert(spec_value(input, 5, 8, a));
-
-    let spans = seq![(2nat, 3nat), (5nat, 8nat)];
-    assert(spec_ws(input, 3, 3) && spec_ws(input, 4, 5));
-    assert(spec_structural(input, 3, 5, VALUE_SEPARATOR()));
-    assert(spec_array_layout(input, 1, 9, spans));
-    assert(spec_value(input, 1, 9, v));
-    assert(spec_ws(input, 0, 1) && spec_ws(input, 9, 10));
-    assert(spec_json_text(input, v));
-}
-
-/// `{"k":true}`
-proof fn example_object() {
-    let input = seq![0x7Bu8, 0x22, 0x6B, 0x22, 0x3A, 0x74, 0x72, 0x75, 0x65, 0x7D];
-    let k = seq![0x6Bu8];
-    let v = JsonValueSpec::Object { entries: seq![(k, JsonValueSpec::Bool { val: true })] };
-
-    assert(spec_encode_code_point(0x6B) =~= k);
-    assert(spec_char(input, 2, 3, k));
-    let cuts = seq![2nat, 3nat];
-    let outs = seq![k];
-    assert(outs.flatten() =~= k) by {
-        reveal_with_fuel(Seq::flatten, 2);
-    }
-    assert(cuts.len() == 2 && outs.len() == 1);
-    assert(cuts[0] == 2 && cuts[1] == 3 && outs[0] == k);
-    assert(forall|i: int| 0 <= i < outs.len() ==>
-        spec_char(input, cuts[i], #[trigger] cuts[i + 1], outs[i]));
-    assert(spec_chars(input, 2, 3, k));
-    assert(spec_string(input, 1, 4, k));
-    assert(spec_value(input, 5, 9, JsonValueSpec::Bool { val: true }));
-
-    let spans = seq![(1nat, 4nat, 5nat, 9nat)];
-    assert(spec_ws(input, 4, 4) && spec_ws(input, 5, 5));
-    assert(spec_structural(input, 4, 5, NAME_SEPARATOR()));
-    assert(spec_ws(input, 1, 1) && spec_ws(input, 9, 9));
-    assert(spec_object_layout(input, 0, 10, spans));
-    assert(spec_value(input, 0, 10, v));
-    assert(spec_ws(input, 0, 0) && spec_ws(input, 10, 10));
-    assert(spec_json_text(input, v));
-}
-
-/// `"\uD834\uDD1E"` (U+1D11E) decodes to its 4-byte UTF-8 encoding.
-proof fn example_surrogate_pair() {
-    let input = seq![
-        0x22u8,
-        0x5C, 0x75, 0x44, 0x38, 0x33, 0x34,
-        0x5C, 0x75, 0x44, 0x44, 0x31, 0x45,
-        0x22,
-    ];
-    let out = seq![0xF0u8, 0x9D, 0x84, 0x9E];
-    assert(spec_u_escape(input, 1) && spec_u_escape(input, 7));
-    assert(spec_u_escape_value(input, 1) == 0xD834);
-    assert(spec_u_escape_value(input, 7) == 0xDD1E);
-    assert(surrogate_pair_value(0xD834, 0xDD1E) == 0x1D11E);
-    assert(spec_encode_code_point(0x1D11E) =~= out) by (compute);
-    assert(spec_char(input, 1, 13, out));
-    let cuts = seq![1nat, 13nat];
-    let outs = seq![out];
-    assert(outs.flatten() =~= out) by {
-        reveal_with_fuel(Seq::flatten, 2);
-    }
-    assert(cuts.len() == 2 && outs.len() == 1);
-    assert(cuts[0] == 1 && cuts[1] == 13 && outs[0] == out);
-    assert(forall|i: int| 0 <= i < outs.len() ==>
-        spec_char(input, cuts[i], #[trigger] cuts[i + 1], outs[i]));
-    assert(spec_chars(input, 1, 13, out));
-    assert(spec_string(input, 0, 14, out));
-}
-
-/// `01` is not a number: `int` does not allow a leading zero.
-proof fn example_leading_zero_rejected() {
-    let input = seq![0x30u8, 0x31];
-    assert(!spec_number(input, 0, 2));
 }
 
 } // verus!

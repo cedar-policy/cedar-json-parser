@@ -10,18 +10,18 @@
 //!
 //! ## Verified properties
 //!
-//! - **Soundness**: if `parse_json` returns `Ok`, the result faithfully represents the
-//!   input according to the RFC 8259 grammar (correct tokenization, escape decoding,
-//!   UTF-8 validation, duplicate key rejection).
+//! - **Soundness**: if `parse_json` returns `Ok(v)`, the input is a JSON text under the byte-level
+//!   grammar `grammar_spec::spec_json_text` and `v` matches the value it denotes.
+//! - **Completeness**: if the input is a JSON text under `grammar_spec::spec_json_text` nested at
+//!   most [`MAX_NESTING_DEPTH`] deep (see `grammar_spec::spec_depth_le`), `parse_json` returns
+//!   `Ok(v)` with `v` matching that value.
 //! - **Safety**: the parser never panics on arbitrary inputs, unless an out-of-memory or a
 //!   stack overflow occurs. The tokenizer does limit nesting to [`tokenizer::MAX_NESTING_DEPTH`]
 //!   to avoid such cases.
-//! - **Tokenizer completeness**: given a valid string of JSON tokens, the tokenizer will generate
-//!   Ok(..) with a list of tokens.
 //!
-//! ## Unverified
-//! - **Parser completeness**: we do not have a proof that the parser will succeed for every valid
-//!   input string.
+//! [`grammar_spec`] is the RFC 8259 grammar with two restrictions: object keys must be distinct
+//! after decoding, and `\u` escapes of surrogates must form a high/low pair. Texts that use
+//! duplicate keys or unpaired surrogate escapes conform to RFC 8259 but are rejected.
 //!
 //! ## Usage
 //!
@@ -46,8 +46,12 @@ pub(crate) mod decimal;
 pub(crate) mod dedup;
 pub(crate) mod escape;
 pub(crate) mod fuel_mono;
+pub(crate) mod grammar_proofs;
+pub mod grammar_spec;
 pub mod json_spec;
+pub(crate) mod lexical_lemmas;
 mod parser;
+pub(crate) mod token_lemmas;
 pub(crate) mod tokenizer;
 pub(crate) mod utf8_validation;
 

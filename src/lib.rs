@@ -48,7 +48,6 @@ pub(crate) mod escape;
 pub(crate) mod fuel_mono;
 pub(crate) mod grammar_proofs;
 pub mod grammar_spec;
-mod grammar_spec_examples;
 pub mod json_spec;
 pub(crate) mod lexical_lemmas;
 mod parser;

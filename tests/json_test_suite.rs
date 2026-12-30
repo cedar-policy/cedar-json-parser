@@ -87,6 +87,10 @@ fn json_test_suite_inner() {
         .filter(|e| e.path().extension().map_or(false, |ext| ext == "json"))
         .collect();
     entries.sort_by_key(|e| e.file_name());
+    assert!(
+        !entries.is_empty(),
+        "No .json test files found in {TEST_DATA_DIR}"
+    );
 
     let mut y_pass = 0u32;
     let mut y_fail = 0u32;
@@ -94,6 +98,8 @@ fn json_test_suite_inner() {
     let mut n_fail = 0u32;
     let mut i_accept = 0u32;
     let mut i_reject = 0u32;
+    // i_accept and i_reject also count the y_strict_reject files, so count i_ files apart.
+    let mut i_files = 0u32;
     let mut failures: Vec<String> = Vec::new();
 
     for entry in &entries {
@@ -139,12 +145,20 @@ fn json_test_suite_inner() {
                 }
             }
         } else if name.starts_with("i_") {
+            i_files += 1;
             match result {
                 Ok(_) => i_accept += 1,
                 Err(_) => i_reject += 1,
             }
+        } else {
+            panic!("unrecognized test file prefix (expected y_, n_ or i_): {name}");
         }
     }
+
+    // Each class must be exercised, so a corpus missing a whole class cannot report a pass.
+    assert!(y_pass + y_fail > 0, "no y_ test files were run");
+    assert!(n_pass + n_fail > 0, "no n_ test files were run");
+    assert!(i_files > 0, "no i_ test files were run");
 
     println!();
     println!("=== JSONTestSuite Results ===");

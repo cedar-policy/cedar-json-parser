@@ -1,7 +1,10 @@
 use crate::dedup::slices_equal;
 use crate::escape::{decode_json_escapes_bytes, DecodeResult};
 use crate::json_spec::*;
-use crate::tokenizer::{self, tokenize_all, Token, TokenKind, TokenizeError};
+use crate::grammar_proofs::*;
+use crate::grammar_spec::*;
+use crate::token_lemmas::*;
+use crate::tokenizer::{self, tokenize_all, Token, TokenKind, TokenizeError, MAX_NESTING_DEPTH};
 use vstd::prelude::*;
 
 verus! {
@@ -124,7 +127,7 @@ pub(crate) fn parse_value(input: &[u8], tokens: &[Token], idx: usize, gas: usize
                         spec_parse_value(input@, tokens@, idx as nat, gas as nat).unwrap().0,
                         input@)
             },
-            ParseResult::Err { .. } => true,
+            ParseResult::Err { .. } => spec_parse_value(input@, tokens@, idx as nat, gas as nat) is None,
         },
     decreases gas, 2nat,
 {
@@ -222,7 +225,7 @@ fn parse_array_body(input: &[u8], tokens: &[Token], cur_start: usize, gas: usize
                         spec_parse_array(input@, tokens@, cur_start as nat, gas as nat).unwrap().0,
                         input@)
             },
-            ParseResult::Err { .. } => true,
+            ParseResult::Err { .. } => spec_parse_array(input@, tokens@, cur_start as nat, gas as nat) is None,
         },
     decreases gas, 1nat,
 {
@@ -374,7 +377,7 @@ fn parse_object_body(input: &[u8], tokens: &[Token], cur_start: usize, gas: usiz
                         spec_parse_object(input@, tokens@, cur_start as nat, gas as nat).unwrap().0,
                         input@)
             },
-            ParseResult::Err { .. } => true,
+            ParseResult::Err { .. } => spec_parse_object(input@, tokens@, cur_start as nat, gas as nat) is None,
         },
     decreases gas, 0nat,
 {
@@ -455,7 +458,8 @@ fn parse_object_body(input: &[u8], tokens: &[Token], cur_start: usize, gas: usiz
         while dup_idx < entries.len() && !found_dup
             invariant
                 dup_idx <= entries@.len(),
-                found_dup ==> dup_idx < entries@.len(),
+                found_dup ==> dup_idx < entries@.len()
+                    && entries@[dup_idx as int].decoded_key@ =~= decoded_key@,
                 // All entries before dup_idx differ from decoded_key
                 !found_dup ==> forall|k: int| #![auto] 0 <= k && k < dup_idx as int ==>
                     !(entries@[k].decoded_key@ =~= decoded_key@),
@@ -553,7 +557,7 @@ fn parse(input: &[u8], tokens: &[Token]) -> (result: ParseResult)
                 &&& spec_parse_json(input@, tokens@) is Some
                 &&& value_matches_spec(value, spec_parse_json(input@, tokens@).unwrap(), input@)
             },
-            ParseResult::Err { .. } => true,
+            ParseResult::Err { .. } => spec_parse_json(input@, tokens@) is None,
         },
 {
     let gas = tokens.len();
@@ -585,15 +589,17 @@ pub enum ParseJsonError {
 /// Tokenize and parse a complete JSON document from raw bytes.
 ///
 /// This is the primary entry point that combines tokenization and parsing
-/// in verified code. [`parse_json`] has no `requires` clauses and ensures
-/// soundness: on success, the returned value matches the specification `spec_parse_json`.
-///
-/// The intermediate tokenization step is proven sound and complete relative to the RFC8259 spec.
+/// in verified code. [`parse_json`] has no `requires` clauses. Against the
+/// byte-level grammar `spec_json_text`, it ensures:
+/// - soundness: on success, the input is a JSON text and the returned value
+///   matches the value it denotes;
+/// - completeness: every JSON text nested at most `MAX_NESTING_DEPTH` deep is
+///   accepted, with a value matching the one it denotes.
 //
-// Soundness (Ok => matches spec_parse_json) and tokenizer completeness are
-// proven. Full parser completeness (fuel sufficiency + parse_value
-// completeness) is not yet proven, so this MUST is not fully satisfied; it is
-// tracked as outstanding work rather than a deliberate exception.
+// Completeness holds for the RFC 8259 grammar restricted to distinct object
+// keys and paired surrogate escapes (see `grammar_spec`), up to the nesting
+// limit that §9 allows. Texts with duplicate keys or unpaired surrogate
+// escapes conform to the RFC grammar and are rejected.
 //
 // `tokenize_all` strips leading/inner/trailing whitespace and `parse` consumes
 // exactly one value over all tokens, so on success the document is `ws value ws`
@@ -609,7 +615,8 @@ pub enum ParseJsonError {
 //
 // Completeness:
 //= https://www.rfc-editor.org/rfc/rfc8259#section-9
-//= type=todo
+//= type=exception
+//= reason=Proven complete for the grammar in grammar_spec, nested at most MAX_NESTING_DEPTH deep. Texts with duplicate object keys or unpaired surrogate escapes conform to the RFC grammar but are rejected on purpose.
 //# A JSON parser MUST accept all texts that conform to the JSON grammar.
 //
 pub fn parse_json(input: &[u8]) -> (result: Result<JsonValue, ParseJsonError>)
@@ -619,17 +626,43 @@ pub fn parse_json(input: &[u8]) -> (result: Result<JsonValue, ParseJsonError>)
                 tokenizer::spec_is_tokenization_of(input@, tokens)
                 && spec_parse_json(input@, tokens) is Some
                 && value_matches_spec(value, #[trigger] spec_parse_json(input@, tokens).unwrap(), input@),
-            Err(_) => true,
+            Err(ParseJsonError::Tokenize { err: TokenizeError::NestingTooDeep { .. } }) => true,
+            Err(ParseJsonError::Tokenize { .. }) => !tokenizer::spec_tokenizable(input@),
+            Err(ParseJsonError::Parse { .. }) => exists|tokens: Seq<Token>|
+                tokenizer::spec_is_tokenization_of(input@, tokens)
+                && #[trigger] spec_parse_json(input@, tokens) is None,
         },
+        // Soundness against the byte-level grammar
+        result is Ok ==> exists|s: JsonValueSpec|
+            #[trigger] spec_json_text(input@, s) && value_matches_spec(result->Ok_0, s, input@),
+        // Completeness against the byte-level grammar, up to the nesting limit
+        forall|s: JsonValueSpec|
+            #[trigger] spec_json_text(input@, s) && spec_depth_le(s, MAX_NESTING_DEPTH as nat)
+            ==> result is Ok && value_matches_spec(result->Ok_0, s, input@),
 {
+    proof {
+        let n = input.len();
+        assert(input@.len() == n);
+    }
     let tokens = match tokenize_all(input) {
         Ok(tokens) => tokens,
         Err(err) => {
+            proof {
+                lemma_tokenize_err_no_text(input@);
+            }
             return Err(ParseJsonError::Tokenize { err });
         }
     };
+    proof {
+        lemma_tokenization_parses_text(input@, tokens@);
+    }
     match parse(input, tokens.as_slice()) {
-        ParseResult::Ok { value, next: _ } => Ok(value),
+        ParseResult::Ok { value, next: _ } => {
+            proof {
+                lemma_json_text_sound(input@, tokens@);
+            }
+            Ok(value)
+        }
         ParseResult::Err { err } => Err(ParseJsonError::Parse { err }),
     }
 }

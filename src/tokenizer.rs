@@ -1,4 +1,5 @@
 use crate::byte_specs::*;
+use crate::token_lemmas::*;
 use vstd::prelude::*;
 use vstd::utf8::*;
 
@@ -22,7 +23,7 @@ pub open spec fn spec_skip_whitespace(input: Seq<u8>, pos: nat) -> nat
 }
 
 /// Proof: skip_whitespace always returns a position >= the input position
-proof fn lemma_skip_whitespace_geq(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_skip_whitespace_geq(input: Seq<u8>, pos: nat)
     ensures
         spec_skip_whitespace(input, pos) >= pos,
     decreases input.len() - pos,
@@ -33,7 +34,7 @@ proof fn lemma_skip_whitespace_geq(input: Seq<u8>, pos: nat)
 }
 
 /// Proof: skip_whitespace returns a position <= input.len()
-proof fn lemma_skip_whitespace_bounded(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_skip_whitespace_bounded(input: Seq<u8>, pos: nat)
     requires
         pos <= input.len(),
     ensures
@@ -47,7 +48,7 @@ proof fn lemma_skip_whitespace_bounded(input: Seq<u8>, pos: nat)
 
 /// Proof: the byte at the position returned by skip_whitespace is not whitespace
 /// (if it's within bounds)
-proof fn lemma_skip_whitespace_result_not_ws(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_skip_whitespace_result_not_ws(input: Seq<u8>, pos: nat)
     requires
         pos <= input.len(),
     ensures ({
@@ -62,7 +63,7 @@ proof fn lemma_skip_whitespace_result_not_ws(input: Seq<u8>, pos: nat)
 }
 
 /// Proof: all bytes in [pos, skip_whitespace(pos)) are whitespace
-proof fn lemma_skip_whitespace_all_ws(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_skip_whitespace_all_ws(input: Seq<u8>, pos: nat)
     requires
         pos <= input.len(),
     ensures
@@ -120,7 +121,7 @@ pub open spec fn spec_consume_digits(input: Seq<u8>, pos: nat) -> nat
 }
 
 /// Proof: consume_digits returns a position >= the input position
-proof fn lemma_consume_digits_geq(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_consume_digits_geq(input: Seq<u8>, pos: nat)
     ensures
         spec_consume_digits(input, pos) >= pos,
     decreases input.len() - pos,
@@ -131,7 +132,7 @@ proof fn lemma_consume_digits_geq(input: Seq<u8>, pos: nat)
 }
 
 /// Proof: consume_digits returns a position <= input.len()
-proof fn lemma_consume_digits_bounded(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_consume_digits_bounded(input: Seq<u8>, pos: nat)
     requires
         pos <= input.len(),
     ensures
@@ -144,7 +145,7 @@ proof fn lemma_consume_digits_bounded(input: Seq<u8>, pos: nat)
 }
 
 /// Proof: all bytes in [pos, consume_digits(pos)) are ASCII digits
-proof fn lemma_consume_digits_all_digits(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_consume_digits_all_digits(input: Seq<u8>, pos: nat)
     requires
         pos <= input.len(),
     ensures
@@ -159,7 +160,7 @@ proof fn lemma_consume_digits_all_digits(input: Seq<u8>, pos: nat)
 
 /// Proof: the byte at consume_digits(pos) is not a digit (if within bounds).
 /// This is the "stopping condition" — the scan stopped because it hit a non-digit.
-proof fn lemma_consume_digits_stops_at_non_digit(input: Seq<u8>, pos: nat)
+pub(crate) proof fn lemma_consume_digits_stops_at_non_digit(input: Seq<u8>, pos: nat)
     requires
         pos <= input.len(),
     ensures ({
@@ -663,6 +664,12 @@ pub open spec fn spec_string_end(input: Seq<u8>, pos: nat) -> Option<nat>
 //= type=implication
 //# string = quotation-mark *char quotation-mark
 //
+// The closing quote is the byte 0x22 (and `get_token` dispatches here on an
+// opening 0x22), as `token_content_valid` states for String tokens.
+//= https://www.rfc-editor.org/rfc/rfc8259#section-7
+//= type=implication
+//# quotation-mark = %x22      ; "
+//
 pub(crate) fn consume_string(input: &[u8], pos: usize) -> (result: StringResult)
     requires
         pos <= input@.len(),
@@ -830,7 +837,8 @@ pub(crate) enum TokenResult {
 ///
 /// This connects token *kinds* to their *content*, ensuring that:
 /// - Keyword tokens (`true`, `false`, `null`) have exactly the expected bytes
-/// - String tokens are delimited by `"` (opening quote at start)
+/// - String tokens span exactly one string literal: `spec_string_end` from the
+///   byte after the opening `"` reaches the token end
 /// - Single-character structural tokens have the correct byte
 /// - Number tokens start with '-' or a digit
 //
@@ -871,6 +879,7 @@ pub open spec fn token_content_valid(token: Token, input: Seq<u8>) -> bool {
         TokenKind::String => {
             input[token.start as int] == QUOTATION_MARK()
             && input[(token.end - 1) as int] == QUOTATION_MARK()
+            && spec_string_end(input, (token.start + 1) as nat) == Some(token.end as nat)
         },
         TokenKind::Number => {
             &&& (input[token.start as int] == DASH()
@@ -1243,7 +1252,9 @@ pub(crate) fn tokenize_all(input: &[u8]) -> (result: Result<Vec<Token>, Tokenize
     ensures
         match result {
             Ok(tokens) => spec_is_tokenization_of(input@, tokens@),
-            Err(TokenizeError::NestingTooDeep { .. }) => true,
+            Err(TokenizeError::NestingTooDeep { .. }) => exists|k: int|
+                0 < k <= spec_lex_from(input@, 0).len()
+                && #[trigger] spec_depth_counter(spec_lex_from(input@, 0).take(k)) > MAX_NESTING_DEPTH,
             Err(_) => !spec_tokenizable(input@),
         },
 {
@@ -1257,11 +1268,18 @@ pub(crate) fn tokenize_all(input: &[u8]) -> (result: Result<Vec<Token>, Tokenize
             depth <= MAX_NESTING_DEPTH,
             // Completeness: if input is tokenizable, it's still tokenizable from here
             spec_tokenizable(input@) ==> spec_tokenizable_from(input@, pos as nat),
+            // The tokens so far are a prefix of the canonical token stream, and
+            // `depth` is the nesting counter over them
+            tokens@ + spec_lex_from(input@, pos as nat) == spec_lex_from(input@, 0),
+            depth == spec_depth_counter(tokens@),
         decreases input.len() - pos,
     {
         match get_token(input, pos) {
             TokenResult::Ok { token } => {
                 let new_pos = token.end;
+                proof {
+                    lemma_lex_push(input@, tokens@, pos as nat, token);
+                }
                 match token.kind {
                     TokenKind::ArrayStart | TokenKind::ObjectStart => {
                         depth = depth + 1;
